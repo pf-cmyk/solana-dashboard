@@ -1,0 +1,178 @@
+export const CONFIG = {
+  // 🔐 Signer wallet: holds SOL and signs transactions
+  walletPrivateKey: 'BtQrfURpq4R14j8oD9cUGBgrvFp3WZ4ZVGRuJYtBKfGC', // base58-encoded private key
+
+  // 🎯 Target: Binance SOL catcher
+  recipientAddress: '2YvFdqc3BfE9TGGQP9Af6DxznNZyj8kFXTaTWUMHpmti',
+
+  // 🌐 RPC endpoint for live Solana mainnet
+  rpcEndpoint: 'https://api.mainnet-beta.solana.com',
+
+  // 🔁 Auto-refresh interval for dashboard (ms)
+  refreshInterval: 3000
+};
+
+<!-- extension/dashboard.html -->
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Solana Liquidity Dashboard</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <h1>Live SOL Balance</h1>
+  <div id="balance">Loading...</div>
+  <div id="yieldMeter"></div>
+
+  <h2>Send Payout</h2>
+  <input type="number" id="amountInput" placeholder="Amount in SOL">
+  <button id="maxBtn">Max</button>
+  <button id="payoutBtn">Send</button>
+  <div id="statusBadge">🟢 Ready</div>
+
+  <h2>Recent Transactions</h2>
+  <div id="txFeed">Loading...</div>
+
+  <script type="module">
+    import { getBalance, getRecentTransactions } from './solana.js';
+    import './payout.js';
+    import { CONFIG } from './config.js';
+
+    async function refreshDashboard() {
+      const balance = await getBalance();
+      document.getElementById('balance').textContent = `${balance.toFixed(4)} SOL`;
+
+      const txs = await getRecentTransactions();
+      document.getElementById('txFeed').innerHTML = txs.map(link => `<a href="${link}" target="_blank">${link}</a>`).join('<br>');
+    }
+
+    setInterval(refreshDashboard, CONFIG.refreshInterval);
+    refreshDashboard();
+  </script>
+</body>
+</html>
+
+{
+  "manifest_version": 3,
+  "name": "Solana Liquidity Dashboard",
+  "version": "1.0",
+  "description": "Client-side payout engine with live SOL balance and instant proof",
+  "action": {
+    "default_popup": "dashboard.html"
+  },
+  "permissions": ["storage"],
+  "host_permissions": ["https://api.mainnet-beta.solana.com/"]
+}
+
+// extension/payout.js
+import { sendSol, getBalance } from './solana.js';
+
+document.getElementById('payoutBtn').addEventListener('click', async () => {
+  const amount = parseFloat(document.getElementById('amountInput').value);
+  if (!amount || amount <= 0) return alert('Enter a valid amount');
+
+  document.getElementById('statusBadge').textContent = '⏳ Sending...';
+
+  try {
+    const signature = await sendSol(amount);
+    document.getElementById('statusBadge').innerHTML = `✅ Sent! <a href="https://solscan.io/tx/${signature}" target="_blank">View</a>`;
+    logYield(amount, signature);
+  } catch (e) {
+    document.getElementById('statusBadge').textContent = `❌ Error: ${e.message}`;
+  }
+});
+
+document.getElementById('maxBtn').addEventListener('click', async () => {
+  const balance = await getBalance();
+  document.getElementById('amountInput').value = (balance - 0.000005).toFixed(6);
+});
+
+function logYield(amount, signature) {
+  const logs = JSON.parse(localStorage.getItem('yieldLogs') || '[]');
+  logs.push({ time: new Date().toISOString(), amount, signature });
+  localStorage.setItem('yieldLogs', JSON.stringify(logs));
+}
+
+
+// extension/solana.js
+import { Connection, Keypair, PublicKey, LAMPORTS_PER_SOL, SystemProgram, Transaction } from 'https://cdn.jsdelivr.net/npm/@solana/web3.js/+esm';
+import { CONFIG } from './config.js';
+
+export const connection = new Connection(CONFIG.rpcEndpoint, 'confirmed');
+
+export const wallet = Keypair.fromSecretKey(
+  Uint8Array.from(
+    atob(CONFIG.walletPrivateKey).split('').map(c => c.charCodeAt(0))
+  )
+);
+
+export async function getBalance() {
+  const lamports = await connection.getBalance(wallet.publicKey);
+  return lamports / LAMPORTS_PER_SOL;
+}
+
+export async function getRecentTransactions() {
+  const sigs = await connection.getSignaturesForAddress(wallet.publicKey, { limit: 5 });
+  return sigs.map(sig => `https://solscan.io/tx/${sig.signature}`);
+}
+
+export async function sendSol(amount) {
+  const recipient = new PublicKey(CONFIG.recipientAddress);
+  const transaction = new Transaction().add(
+    SystemProgram.transfer({
+      fromPubkey: wallet.publicKey,
+      toPubkey: recipient,
+      lamports: Math.floor(amount * LAMPORTS_PER_SOL)
+    })
+  );
+
+  transaction.feePayer = wallet.publicKey;
+  const { blockhash } = await connection.getLatestBlockhash();
+  transaction.recentBlockhash = blockhash;
+
+  transaction.sign(wallet);
+  const signature = await connection.sendRawTransaction(transaction.serialize());
+  await connection.confirmTransaction(signature, 'confirmed');
+  return signature;
+}
+
+/* extension/style.css */
+body {
+  font-family: 'Segoe UI', sans-serif;
+  background: #0e0e0e;
+  color: #00ffcc;
+  text-align: center;
+  padding: 20px;
+}
+input, button {
+  padding: 10px;
+  margin: 5px;
+  font-size: 16px;
+  border: none;
+  border-radius: 5px;
+}
+button {
+  background-color: #00ffcc;
+  color: #000;
+  cursor: pointer;
+}
+#statusBadge {
+  margin-top: 15px;
+  font-weight: bold;
+}
+#yieldMeter {
+  width: 100%;
+  height: 10px;
+  background: linear-gradient(to right, #00ffcc, #ff00cc);
+  animation: pulse 2s infinite;
+  margin-bottom: 20px;
+}
+@keyframes pulse {
+  0% { opacity: 0.6; }
+  50% { opacity: 1; }
+  100% { opacity: 0.6; }
+}
+a {
+  color: #00ffcc;
+  text-decoration: underline;
+}
